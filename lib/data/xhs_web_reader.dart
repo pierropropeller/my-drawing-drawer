@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'author_link.dart';
+import 'xhs_log.dart';
 
 /// 用看不見的 WebView 打開小紅書頁面，讀 `window.__INITIAL_STATE__`（D-159）。
 ///
@@ -37,7 +38,11 @@ class WebXhsPageReader implements XhsPageReader {
       return;
     }
     var s = window.__INITIAL_STATE__;
-    if (!s) return;
+    if (!s) {
+      DrawerXhs.postMessage(JSON.stringify({probe: true, url: location.href,
+        ready: document.readyState, title: (document.title || '').slice(0, 40)}));
+      return;
+    }
     function v(x) {
       try {
         if (x && typeof x === 'object' && '_rawValue' in x) return x._rawValue;
@@ -90,7 +95,11 @@ class WebXhsPageReader implements XhsPageReader {
       found = true;
     }
     if (found) DrawerXhs.postMessage(JSON.stringify(out));
-  } catch (e) {}
+    else DrawerXhs.postMessage(JSON.stringify({probe: true, url: location.href,
+      ready: document.readyState, keys: Object.keys(s).join(',').slice(0, 120)}));
+  } catch (e) {
+    try { DrawerXhs.postMessage(JSON.stringify({probe: true, error: String(e).slice(0, 120)})); } catch (e2) {}
+  }
 })();
 ''';
 
@@ -106,11 +115,25 @@ class WebXhsPageReader implements XhsPageReader {
 
   Future<Map<String, dynamic>> _read(Uri url) async {
     final done = Completer<Map<String, dynamic>>();
-    final c = WebViewController();
+    final watch = Stopwatch()..start();
+    void log(String m) => xhsLog('web ${watch.elapsedMilliseconds}ms $m');
+    log('open ${xhsShortUrl(url.toString())}');
+    late final WebViewController c;
+    try {
+      c = WebViewController();
+    } catch (e) {
+      log('create failed: $e');
+      throw AuthorLinkException('web create ${e.runtimeType}');
+    }
     Timer? timer;
+    var lastProbe = '';
+    var polls = 0;
     void poll() {
       if (done.isCompleted) return;
-      c.runJavaScript(_js).catchError((_) {});
+      polls++;
+      c.runJavaScript(_js).catchError((Object e) {
+        if (polls <= 2) log('js error: $e');
+      });
     }
 
     try {
@@ -123,7 +146,19 @@ class WebXhsPageReader implements XhsPageReader {
           try {
             final j = jsonDecode(m.message);
             if (j is! Map<String, dynamic>) return;
+            if (j['probe'] == true) {
+              final u = '${j['url'] ?? ''}';
+              final p =
+                  '${xhsShortUrl(u)} ready=${j['ready'] ?? ''} '
+                  '${j.containsKey('keys') ? 'state keys=${j['keys']}' : 'no state'}'
+                  '${j['title'] != null ? ' title="${j['title']}"' : ''}'
+                  '${j['error'] != null ? ' error=${j['error']}' : ''}';
+              if (p != lastProbe) log('probe $p');
+              lastProbe = p;
+              return;
+            }
             if (j['blocked'] == true) {
+              log('blocked at ${xhsShortUrl('${j['url'] ?? ''}')}');
               done.completeError(const AuthorLinkException('web blocked'));
             } else {
               done.complete(j);
@@ -134,10 +169,25 @@ class WebXhsPageReader implements XhsPageReader {
       await c.setNavigationDelegate(
         NavigationDelegate(
           // 頁面想跳去開 App（xhsdiscover:// 之類）就擋掉，留在網頁。
-          onNavigationRequest: (r) => r.url.startsWith('http')
-              ? NavigationDecision.navigate
-              : NavigationDecision.prevent,
-          onPageFinished: (_) => poll(),
+          onNavigationRequest: (r) {
+            final ok = r.url.startsWith('http');
+            log('${ok ? 'nav' : 'blocked nav'} ${xhsShortUrl(r.url)}');
+            return ok
+                ? NavigationDecision.navigate
+                : NavigationDecision.prevent;
+          },
+          onPageStarted: (u) => log('page start ${xhsShortUrl(u)}'),
+          onPageFinished: (u) {
+            log('page done ${xhsShortUrl(u)}');
+            poll();
+          },
+          onHttpError: (e) => log(
+            'http ${e.response?.statusCode} ${xhsShortUrl('${e.request?.uri ?? ''}')}',
+          ),
+          onWebResourceError: (e) => log(
+            'load error ${e.errorCode} ${e.description} '
+            '${xhsShortUrl(e.url ?? '')} main=${e.isForMainFrame}',
+          ),
         ),
       );
       active.value = c;
@@ -146,12 +196,16 @@ class WebXhsPageReader implements XhsPageReader {
         headers: const {'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8'},
       );
       timer = Timer.periodic(_poll, (_) => poll());
-      return await done.future.timeout(_timeout);
+      final r = await done.future.timeout(_timeout);
+      log('got state');
+      return r;
     } on AuthorLinkException {
       rethrow;
     } on TimeoutException {
+      log('timeout after $polls polls');
       throw const AuthorLinkException('web timeout');
     } catch (e) {
+      log('error: $e');
       throw AuthorLinkException('web ${e.runtimeType}');
     } finally {
       timer?.cancel();

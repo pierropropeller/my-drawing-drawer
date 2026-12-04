@@ -14,6 +14,13 @@ String _page(Map<String, dynamic> state) =>
 
 /// 小紅書：App 分享的筆記短連結 → 轉址到筆記 → 讀作者（D-156 補）。
 void main() {
+  test('解析：xhslink.cn 個人頁短連結', () {
+    expect(
+      parseLinkInput(LinkPlatform.xhs, 'https://xhslink.cn/m/59yeNAHiSqJ'),
+      'https://xhslink.cn/m/59yeNAHiSqJ',
+    );
+  });
+
   test('解析：短連結、筆記網址、整段分享文字', () {
     expect(
       parseLinkInput(LinkPlatform.xhs, 'http://xhslink.com/o/FsNEcTUT8D'),
@@ -161,6 +168,7 @@ void main() {
       final web = _FakeReader((u) async {
         seen.add(u.toString());
         if (u.host == 'xhslink.com') return noteState;
+        if (u.host == 'xhslink.cn') return profileState;
         if (u.path == '/user/profile/$_uid') return profileState;
         throw const AuthorLinkException('404');
       });
@@ -168,10 +176,25 @@ void main() {
         noHttp,
         web,
       ).lookup(LinkPlatform.xhs, 'http://xhslink.com/o/7bKZvsnjOya');
-      expect(seen.first, 'http://xhslink.com/o/7bKZvsnjOya');
+      expect(seen.first, 'https://xhslink.com/o/7bKZvsnjOya');
       expect(p.userId, _uid);
       expect(p.handle, '95270001');
       expect(p.avatarUrl, 'https://a/b.jpg');
+    });
+
+    test('xhslink.cn 個人頁短連結 → 轉址後的個人頁', () async {
+      final web = _FakeReader(
+        (u) async => {
+          ...profileState,
+          'url': 'https://www.xiaohongshu.com/user/profile/$_uid?xsec_token=t',
+        },
+      );
+      final p = await HttpAuthorLinkService(noHttp, web).lookup(
+        LinkPlatform.xhs,
+        parseLinkInput(LinkPlatform.xhs, 'https://xhslink.cn/m/59yeNAHiSqJ')!,
+      );
+      expect(p.userId, _uid);
+      expect(p.handle, '95270001');
     });
 
     test('個人頁讀不到：用筆記上的作者', () async {

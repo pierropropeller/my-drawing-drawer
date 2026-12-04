@@ -74,7 +74,7 @@ PieceSocialPlatform detectSocialPlatform(String url) {
   if (on('x.com') || on('twitter.com') || on('t.co')) {
     return PieceSocialPlatform.twitter;
   }
-  if (on('xiaohongshu.com') || on('xhslink.com')) {
+  if (on('xiaohongshu.com') || on('xhslink.com') || on('xhslink.cn')) {
     return PieceSocialPlatform.xiaohongshu;
   }
   if (on('lofter.com')) return PieceSocialPlatform.lofter;

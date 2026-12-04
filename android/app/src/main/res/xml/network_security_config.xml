@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- D-159：小紅書短連結有時是 http://，轉址途中也可能經過 http，讓看不見的 WebView 能跟著走。其他網域維持只准 https。 -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">xhslink.com</domain>
+        <domain includeSubdomains="true">xhslink.cn</domain>
+        <domain includeSubdomains="true">xiaohongshu.com</domain>
+    </domain-config>
+</network-security-config>

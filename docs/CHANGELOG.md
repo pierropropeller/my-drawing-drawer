@@ -29,6 +29,7 @@
 
 ## 批次 34（2026-12-04，小紅書讀取）
 - **D-159** **小紅書連結改用看不見的 WebView 讀**（Molly 12/04）：直接抓網頁在手機上一直被擋。改成在 App 畫面裡開一個看不見的 WebView（2×2 px、幾乎全透明、不接觸控，不需要任何特殊權限），用電腦版 Chrome 的 UA 打開貼上的連結；短連結由 WebView 自己轉址，`xsec_token` 會留著。讀頁面的 `window.__INITIAL_STATE__`：筆記→作者 id／名字／頭像（順便留標題、內文、圖片網址，之後分享筆記可用），再開作者個人頁拿小紅書號和大頭像，個人頁讀不到就用筆記上的。被導到登入／驗證頁或 20 秒讀不到 → 改用原本的直接抓網頁 → 還是不行就是原本的一般失敗＋重試。畫面沒有改。 ✅ commit fdb3672
+  - 修（12/04，手機測兩條連結都失敗）：認得 `xhslink.cn` 短連結（個人頁分享是 `xhslink.cn/m/…`，筆記是 `xhslink.com/o/…`）；WebView 開短連結一律改用 https（Android 預設擋 http），小紅書幾個網域允許 http 轉址；debug 版診斷面板加 `xhs` 日誌：每一步轉址、頁面開始／完成、載入錯誤、是否被導去登入／驗證、有沒有讀到 `__INITIAL_STATE__`、改用直接抓網頁的每一步。
 
 ## 批次 33（2026-11-17，分享推文）
 - **D-158** **分享推文進 Drawer**（Molly 11/17 CR）：在 X 分享推文連結 → 選 Drawer → 自動讀推文（fxtwitter）的作者和原圖。加入到 sheet：讀取中（縮圖骨架、推文卡片轉圈、下面淡掉）、讀不到（說明＋重試、底部「關閉」）、讀到（縮圖每張可 ✕、＋再加圖；位置預設好看同人圖；作者已在 Drawer＝選他、坑＝他最近加圖的坑；新作者＝顯示 X 上的頭像名字＋「新作者」標，加入時自動新增並連結 X；出處自動選「推特」；2 張以上預設合成一組）。同人圖新增「原文連結」欄（同步）：新增／編輯頁可貼、可移除；預覽頁出處 tag 旁有圓形跳轉按鈕。Android 收文字分享、iOS 分享擴充收網址。Artboard：手機 `cr-tweet` 頁的 `TweetShareLoading`、`TweetShareKnown`、`TweetShareNewAuthor`、`TweetShareFail`、`TweetLinkPreview`、`TweetLinkEdit`。 ✅ commit b8e931c

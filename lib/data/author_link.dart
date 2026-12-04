@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'xhs_log.dart';
+
 /// 作者可連結的平台（D-156）。存在 [Authors.syncSource] 的是 [name]（`x`／`xhs`）。
 enum LinkPlatform {
   x,
@@ -45,7 +47,7 @@ class AuthorLinkException implements Exception {
 
 /// 使用者貼上的連結 → 查詢用的鍵。看不懂的格式回傳 null。
 /// X：`x.com/<帳號>`、`twitter.com/<帳號>`、`@帳號`、`帳號`。
-/// 小紅書：`xiaohongshu.com/user/profile/<24 位 id>`、24 位 id、`xhslink.com/…` 短連結、
+/// 小紅書：`xiaohongshu.com/user/profile/<24 位 id>`、24 位 id、`xhslink.com/…`、`xhslink.cn/…` 短連結、
 /// 筆記網址（`/explore/<id>`、`/discovery/item/<id>`），或 App「複製連結」整段分享文字。
 String? parseLinkInput(LinkPlatform p, String input) {
   var s = input.trim();
@@ -74,7 +76,7 @@ String? parseLinkInput(LinkPlatform p, String input) {
       }
       // 筆記連結（App 分享出來的短連結、網頁版筆記網址）：從筆記讀作者。
       final link = RegExp(
-        r'(?:https?://)?(?:xhslink\.com/[^\s，。]+|(?:www\.)?xiaohongshu\.com/(?:explore|discovery/item)/[0-9a-f]{24}[^\s，。]*)',
+        r'(?:https?://)?(?:xhslink\.(?:com|cn)/[^\s，。]+|(?:www\.)?xiaohongshu\.com/(?:explore|discovery/item)/[0-9a-f]{24}[^\s，。]*)',
         caseSensitive: false,
       ).firstMatch(s);
       if (link != null) {
@@ -232,7 +234,10 @@ class HttpAuthorLinkService implements AuthorLinkService {
                 },
           )
           .timeout(_timeout);
-      if (r.statusCode != 200) throw AuthorLinkException('${r.statusCode}');
+      if (r.statusCode != 200) {
+        xhsLog('http get ${xhsShortUrl(uri.toString())} → ${r.statusCode}');
+        throw AuthorLinkException('${r.statusCode}');
+      }
       return utf8.decode(r.bodyBytes, allowMalformed: true);
     } on AuthorLinkException {
       rethrow;
@@ -348,15 +353,28 @@ class HttpAuthorLinkService implements AuthorLinkService {
   static final _xhsNote = RegExp(r'/(?:explore|discovery/item)/([0-9a-f]{24})');
 
   Future<LinkedProfile> _xhs(String key) async {
+    xhsLog('lookup ${xhsShortUrl(key)} web=${_web != null}');
     final web = _web;
     if (web != null) {
       try {
-        return await _xhsWeb(web, key);
-      } on AuthorLinkException {
+        final p = await _xhsWeb(web, key);
+        xhsLog('web ok: ${p.name} (${p.userId})');
+        return p;
+      } on AuthorLinkException catch (e) {
         // 瀏覽器讀不到（逾時、要登入、被擋）→ 再試一次直接抓網頁。
+        xhsLog('web failed: ${e.reason} → try http');
+      } catch (e) {
+        xhsLog('web error: $e → try http');
       }
     }
-    return _xhsHttp(key);
+    try {
+      final p = await _xhsHttp(key);
+      xhsLog('http ok: ${p.name} (${p.userId})');
+      return p;
+    } on AuthorLinkException catch (e) {
+      xhsLog('http failed: ${e.reason}');
+      rethrow;
+    }
   }
 
   static Uri _xhsProfileUri(String id) =>
@@ -364,9 +382,16 @@ class HttpAuthorLinkService implements AuthorLinkService {
 
   /// 用瀏覽器打開（短連結由瀏覽器自己轉址，xsec_token 會跟著留下），讀頁面資料。
   Future<LinkedProfile> _xhsWeb(XhsPageReader web, String key) async {
-    final start = key.startsWith('http') ? Uri.parse(key) : _xhsProfileUri(key);
+    var start = key.startsWith('http') ? Uri.parse(key) : _xhsProfileUri(key);
+    // Android 的 WebView 預設不讓開 http://（明文），短連結一律改成 https。
+    if (start.scheme == 'http') start = start.replace(scheme: 'https');
     final state = await web.read(start);
     final at = Uri.tryParse('${state['url'] ?? ''}') ?? start;
+    xhsLog(
+      'web state at ${xhsShortUrl(at.toString())}: '
+      'profile=${state['user'] != null} note=${state['note'] != null} '
+      'noteData=${state['noteData'] != null}',
+    );
     final pid =
         _xhsProfile.firstMatch(at.path)?.group(1) ??
         _xhsProfile.firstMatch(start.path)?.group(1) ??
@@ -377,14 +402,16 @@ class HttpAuthorLinkService implements AuthorLinkService {
     }
     final user = xhsNoteUser(state);
     if (user == null) throw const AuthorLinkException('web no data');
+    xhsLog('note author ${user.userId}, opening profile');
     try {
       final p = _xhsProfileFrom(
         await web.read(_xhsProfileUri(user.userId)),
         user.userId,
       );
       if (p != null) return p;
-    } on AuthorLinkException {
+    } on AuthorLinkException catch (e) {
       // 個人頁讀不到就用筆記上的作者資料。
+      xhsLog('profile failed (${e.reason}), use note author');
     }
     return user;
   }
@@ -404,6 +431,10 @@ class HttpAuthorLinkService implements AuthorLinkService {
       try {
         final r = await _http.send(req).timeout(_timeout);
         loc = r.headers['location'];
+        xhsLog(
+          'http hop ${xhsShortUrl(url.toString())} → ${r.statusCode} '
+          '${loc == null ? '' : xhsShortUrl(loc)}',
+        );
         await r.stream.drain<void>();
       } catch (e) {
         throw AuthorLinkException(e.runtimeType.toString());
