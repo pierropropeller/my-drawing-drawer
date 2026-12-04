@@ -2,6 +2,8 @@ import 'data/trash_queries.dart';
 import 'app_name.dart';
 import 'l10n/l10n.dart';
 
+import 'data/xhs_web_reader.dart';
+
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -103,12 +105,14 @@ class HuaKengApp extends ConsumerWidget {
         ),
         themeMode: ref.watch(themeModeProvider),
         // iPad：頁面頂部讓開視窗控制點／狀態列（見 TabletTopInsetGuard）；其他裝置原樣。
-        builder: (context, child) => ImeShiftKeyBridge(
-          child: TapOutsideUnfocus(
-            child: TabletTopInsetGuard(
-              child: kDebugMode
-                  ? InputDiagnosticsOverlay(child: child!)
-                  : child!,
+        builder: (context, child) => XhsWebHost(
+          child: ImeShiftKeyBridge(
+            child: TapOutsideUnfocus(
+              child: TabletTopInsetGuard(
+                child: kDebugMode
+                    ? InputDiagnosticsOverlay(child: child!)
+                    : child!,
+              ),
             ),
           ),
         ),

@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../data/album_queries.dart';
 import '../data/album_set_queries.dart';
+import '../data/xhs_web_reader.dart';
 import '../data/author_link.dart';
 import '../data/author_queries.dart';
 import '../data/batch_tag_queries.dart';
@@ -507,5 +508,5 @@ final authorDetailProvider = StreamProvider.family<AuthorDetail?, String>(
 
 /// 查 X／小紅書資料。測試時換成假的。
 final authorLinkServiceProvider = Provider<AuthorLinkService>(
-  (ref) => HttpAuthorLinkService(),
+  (ref) => HttpAuthorLinkService(null, WebXhsPageReader.instance),
 );

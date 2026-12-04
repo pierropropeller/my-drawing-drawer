@@ -119,6 +119,15 @@ class TweetInfo {
   final List<TweetMedia> media;
 }
 
+/// 打開小紅書頁面、讀頁面上的 `window.__INITIAL_STATE__`（D-159）。實作在
+/// `xhs_web_reader.dart`（看不見的 WebView）；測試時換成假的。
+abstract class XhsPageReader {
+  /// 回傳跟 `__INITIAL_STATE__` 同形狀、只留需要欄位的資料：`note.noteDetailMap`、
+  /// `noteData`、`user.userPageData`，加上轉址後的網址 `url`。
+  /// 讀不到（逾時、要登入、被擋）丟 [AuthorLinkException]。
+  Future<Map<String, dynamic>> read(Uri url);
+}
+
 /// 查詢作者在平台上的資料。測試時換成假的。
 abstract class AuthorLinkService {
   /// [key] 是 [parseLinkInput] 的結果。
@@ -139,11 +148,14 @@ abstract class AuthorLinkService {
 }
 
 /// 免費的非官方查詢：X 用 api.fxtwitter.com（用帳號名稱查，回傳裡有永久 id）；
-/// 小紅書讀個人頁的 SSR 資料（可能被擋，擋了就是一般失敗）。
+/// 小紅書先用看不見的 WebView 讀頁面資料（D-159），讀不到再直接抓個人頁／筆記頁的 SSR 資料。
 class HttpAuthorLinkService implements AuthorLinkService {
-  HttpAuthorLinkService([http.Client? client])
+  HttpAuthorLinkService([http.Client? client, this._web])
     : _http = client ?? http.Client();
   final http.Client _http;
+
+  /// 小紅書先用看不見的瀏覽器讀（D-159）；沒有或讀不到才直接抓網頁。
+  final XhsPageReader? _web;
 
   static const _timeout = Duration(seconds: 15);
 
@@ -336,6 +348,48 @@ class HttpAuthorLinkService implements AuthorLinkService {
   static final _xhsNote = RegExp(r'/(?:explore|discovery/item)/([0-9a-f]{24})');
 
   Future<LinkedProfile> _xhs(String key) async {
+    final web = _web;
+    if (web != null) {
+      try {
+        return await _xhsWeb(web, key);
+      } on AuthorLinkException {
+        // 瀏覽器讀不到（逾時、要登入、被擋）→ 再試一次直接抓網頁。
+      }
+    }
+    return _xhsHttp(key);
+  }
+
+  static Uri _xhsProfileUri(String id) =>
+      Uri.https('www.xiaohongshu.com', '/user/profile/$id');
+
+  /// 用瀏覽器打開（短連結由瀏覽器自己轉址，xsec_token 會跟著留下），讀頁面資料。
+  Future<LinkedProfile> _xhsWeb(XhsPageReader web, String key) async {
+    final start = key.startsWith('http') ? Uri.parse(key) : _xhsProfileUri(key);
+    final state = await web.read(start);
+    final at = Uri.tryParse('${state['url'] ?? ''}') ?? start;
+    final pid =
+        _xhsProfile.firstMatch(at.path)?.group(1) ??
+        _xhsProfile.firstMatch(start.path)?.group(1) ??
+        (key.startsWith('http') ? null : key);
+    if (pid != null) {
+      final p = _xhsProfileFrom(state, pid);
+      if (p != null) return p;
+    }
+    final user = xhsNoteUser(state);
+    if (user == null) throw const AuthorLinkException('web no data');
+    try {
+      final p = _xhsProfileFrom(
+        await web.read(_xhsProfileUri(user.userId)),
+        user.userId,
+      );
+      if (p != null) return p;
+    } on AuthorLinkException {
+      // 個人頁讀不到就用筆記上的作者資料。
+    }
+    return user;
+  }
+
+  Future<LinkedProfile> _xhsHttp(String key) async {
     if (!key.startsWith('http')) return _xhsProfilePage(key);
     // 短連結：自己跟著轉址，直到看到個人頁或筆記網址。
     var url = Uri.parse(key);
@@ -360,49 +414,43 @@ class HttpAuthorLinkService implements AuthorLinkService {
     throw const AuthorLinkException('short link');
   }
 
-  /// 筆記頁的 `note.noteDetailMap.<id>.note.user` 有作者 id、名字、頭像。
-  /// 個人頁拿得到就用個人頁（多了小紅書號、大頭像），拿不到就用筆記上的資料。
-  Future<LinkedProfile> _xhsFromNote(Uri url) async {
-    final state = _xhsState(await _get(url, headers: _xhsHeaders));
-    // 手機版頁面：noteData.data.noteData；電腦版：note.noteDetailMap 的最後一筆。
-    Map<String, dynamic>? user;
+  /// 筆記頁資料裡的作者：手機版 `noteData.data.noteData.user`；
+  /// 電腦版 `note.noteDetailMap` 最後一筆的 `note.user`。讀不到回傳 null。
+  static LinkedProfile? xhsNoteUser(Map<String, dynamic>? state) {
+    Map? user;
     final phone =
         (((state?['noteData'] as Map?)?['data'] as Map?)?['noteData']
             as Map?)?['user'];
-    if (phone is Map<String, dynamic>) user = phone;
+    if (phone is Map) user = phone;
     final map = (state?['note'] as Map?)?['noteDetailMap'];
     if (user == null && map is Map && map.isNotEmpty) {
       final u = ((map.values.last as Map?)?['note'] as Map?)?['user'];
-      if (u is Map<String, dynamic>) user = u;
+      if (u is Map) user = u;
     }
     final id = '${user?['userId'] ?? ''}';
     final name = '${user?['nickname'] ?? user?['nickName'] ?? ''}';
-    if (id.isEmpty || name.isEmpty) throw const AuthorLinkException('no note');
-    try {
-      return await _xhsProfilePage(id);
-    } on AuthorLinkException {
-      final avatar = user!['avatar'] as String?;
-      return LinkedProfile(
-        platform: LinkPlatform.xhs,
-        userId: id,
-        handle: id,
-        name: name,
-        avatarUrl: (avatar ?? '').isEmpty ? null : avatar,
-      );
-    }
+    if (id.isEmpty || name.isEmpty) return null;
+    final avatar = user!['avatar'] as String?;
+    return LinkedProfile(
+      platform: LinkPlatform.xhs,
+      userId: id,
+      handle: id,
+      name: name,
+      avatarUrl: (avatar ?? '').isEmpty ? null : avatar,
+    );
   }
 
-  Future<LinkedProfile> _xhsProfilePage(String id) async {
-    final html = await _get(
-      Uri.https('www.xiaohongshu.com', '/user/profile/$id'),
-      headers: _xhsHeaders,
-    );
-    final user = _xhsState(html)?['user'] as Map?;
+  /// 個人頁資料 `user.userPageData.basicInfo` → 作者（多了小紅書號、大頭像）。
+  static LinkedProfile? _xhsProfileFrom(
+    Map<String, dynamic>? state,
+    String id,
+  ) {
+    final user = state?['user'] as Map?;
     final info = (user?['userPageData'] as Map?)?['basicInfo'] as Map?;
-    if (info == null) throw const AuthorLinkException('no data');
+    if (info == null) return null;
     final name = '${info['nickname'] ?? ''}';
     final red = '${info['redId'] ?? ''}';
-    if (name.isEmpty) throw const AuthorLinkException('empty');
+    if (name.isEmpty) return null;
     final avatar = (info['imageb'] ?? info['images']) as String?;
     return LinkedProfile(
       platform: LinkPlatform.xhs,
@@ -411,6 +459,24 @@ class HttpAuthorLinkService implements AuthorLinkService {
       name: name,
       avatarUrl: (avatar ?? '').isEmpty ? null : avatar,
     );
+  }
+
+  /// 筆記頁直接抓（瀏覽器讀不到時用）；個人頁拿不到就用筆記上的作者。
+  Future<LinkedProfile> _xhsFromNote(Uri url) async {
+    final user = xhsNoteUser(_xhsState(await _get(url, headers: _xhsHeaders)));
+    if (user == null) throw const AuthorLinkException('no note');
+    try {
+      return await _xhsProfilePage(user.userId);
+    } on AuthorLinkException {
+      return user;
+    }
+  }
+
+  Future<LinkedProfile> _xhsProfilePage(String id) async {
+    final html = await _get(_xhsProfileUri(id), headers: _xhsHeaders);
+    final p = _xhsProfileFrom(_xhsState(html), id);
+    if (p == null) throw const AuthorLinkException('no data');
+    return p;
   }
 
   /// 頁面裡的 `window.__INITIAL_STATE__`（JS 物件，`undefined` 換成 null 再當 JSON 讀）。

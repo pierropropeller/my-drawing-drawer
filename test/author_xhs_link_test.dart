@@ -124,4 +124,108 @@ void main() {
     expect(p.name, '便裝汀');
     expect(p.avatarUrl, 'https://a/1.jpg');
   });
+
+  group('D-159 看不見的 WebView', () {
+    final noHttp = MockClient((r) async => http.Response('', 403));
+    final noteState = {
+      'url': 'https://www.xiaohongshu.com/discovery/item/$_nid?xsec_token=t',
+      'note': {
+        'noteDetailMap': {
+          _nid: {
+            'note': {
+              'user': {
+                'userId': _uid,
+                'nickname': '便裝汀',
+                'avatar': 'https://a/1.jpg',
+              },
+            },
+          },
+        },
+      },
+    };
+    final profileState = {
+      'url': 'https://www.xiaohongshu.com/user/profile/$_uid',
+      'user': {
+        'userPageData': {
+          'basicInfo': {
+            'nickname': '便裝汀',
+            'redId': '95270001',
+            'imageb': 'https://a/b.jpg',
+          },
+        },
+      },
+    };
+
+    test('短連結交給 WebView 轉址 → 筆記 → 個人頁', () async {
+      final seen = <String>[];
+      final web = _FakeReader((u) async {
+        seen.add(u.toString());
+        if (u.host == 'xhslink.com') return noteState;
+        if (u.path == '/user/profile/$_uid') return profileState;
+        throw const AuthorLinkException('404');
+      });
+      final p = await HttpAuthorLinkService(
+        noHttp,
+        web,
+      ).lookup(LinkPlatform.xhs, 'http://xhslink.com/o/7bKZvsnjOya');
+      expect(seen.first, 'http://xhslink.com/o/7bKZvsnjOya');
+      expect(p.userId, _uid);
+      expect(p.handle, '95270001');
+      expect(p.avatarUrl, 'https://a/b.jpg');
+    });
+
+    test('個人頁讀不到：用筆記上的作者', () async {
+      final web = _FakeReader((u) async {
+        if (u.host == 'xhslink.com') return noteState;
+        throw const AuthorLinkException('blocked');
+      });
+      final p = await HttpAuthorLinkService(
+        noHttp,
+        web,
+      ).lookup(LinkPlatform.xhs, 'http://xhslink.com/o/7bKZvsnjOya');
+      expect(p.userId, _uid);
+      expect(p.name, '便裝汀');
+      expect(p.avatarUrl, 'https://a/1.jpg');
+    });
+
+    test('用 id 更新：讀個人頁', () async {
+      final web = _FakeReader((u) async => profileState);
+      final p = await HttpAuthorLinkService(
+        noHttp,
+        web,
+      ).refresh(LinkPlatform.xhs, userId: _uid);
+      expect(p.handle, '95270001');
+    });
+
+    test('WebView 讀不到：改用直接抓網頁', () async {
+      final web = _FakeReader(
+        (u) async => throw const AuthorLinkException('web timeout'),
+      );
+      final p = await HttpAuthorLinkService(
+        client(profileOk: true),
+        web,
+      ).lookup(LinkPlatform.xhs, 'http://xhslink.com/o/FsNEcTUT8D');
+      expect(p.handle, '95270001');
+    });
+
+    test('兩種都讀不到：一般失敗', () async {
+      final web = _FakeReader(
+        (u) async => throw const AuthorLinkException('web timeout'),
+      );
+      expect(
+        HttpAuthorLinkService(
+          noHttp,
+          web,
+        ).lookup(LinkPlatform.xhs, 'http://xhslink.com/o/7bKZvsnjOya'),
+        throwsA(isA<AuthorLinkException>()),
+      );
+    });
+  });
+}
+
+class _FakeReader implements XhsPageReader {
+  _FakeReader(this.f);
+  final Future<Map<String, dynamic>> Function(Uri) f;
+  @override
+  Future<Map<String, dynamic>> read(Uri url) => f(url);
 }
